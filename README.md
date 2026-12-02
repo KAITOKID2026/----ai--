@@ -111,8 +111,7 @@
 | 服务 | 地址 |
 | --- | --- |
 | AI 聊天 | <http://localhost:3000> |
-| 搜索 | <http://localhost:8080> |
-| 终端 | <http://localhost:8000/docs> |
+| OpenClaw | <http://localhost:18789> |
 
 打开聊天页面随便问一句，能回话就是装好了。
 
