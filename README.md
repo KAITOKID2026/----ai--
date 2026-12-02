@@ -1,6 +1,9 @@
-# 本地 AI 一键部署
+# 本地 AI 一键部署 · Local AI Oneclick for Windows
 
-> 双击一个 `.bat`，在自己的 Windows 电脑上跑起一套完整的本地 AI 助手。
+> **One-click local AI stack for Windows** — Docker + Ollama + Open WebUI + SearXNG + terminal + WeChat plugin.  
+> No built-in API keys, all data on D: drive.
+>
+> 双击一个 `.bat`，在自己的 Windows 电脑上跑起一套完整的本地 AI 助手。  
 > 不用命令行，不用敲代码，十几秒检查完，缺什么勾什么。
 
 ![平台](https://img.shields.io/badge/平台-Windows%2010%20%7C%2011-0078D6)
