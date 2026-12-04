@@ -438,7 +438,7 @@ if ($Snapshot) {
   Add-Log ('开始检查 · ' + (Get-Date -Format 'HH:mm:ss')) 'head'
   Add-Log 'Docker 引擎：运行中，跳过' 'ok'
   Add-Log '网络 ai-net：已存在，跳过' 'ok'
-  Add-Log 'Ollama：已安装，跳过安装' 'ok'
+  Add-Log 'Ollama：容器模式，模型目录 D:\AI\ollama' 'ok'
   Add-Log '缺少模型: deepseek-r1:7b, qwen3.5:7b（未勾选下载，已跳过）' 'warn'
   Add-Log '镜像 searxng、open-terminal 已存在；open-webui 缺失（未勾选拉取）' 'warn'
   Add-Log 'OpenClaw 配置完整，无需改动' 'muted'

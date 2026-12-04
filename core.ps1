@@ -7,6 +7,7 @@ if (-not (Test-Path 'D:\')) {
   if (Test-Path 'E:\') { $script:BaseDir = 'E:\AI' } else { $script:BaseDir = (Join-Path $env:ProgramData 'AI') }
 }
 $script:ModelsDir = Join-Path $script:BaseDir 'models'
+$script:OllamaDir = Join-Path $script:BaseDir 'ollama'
 $script:WorkDir = Join-Path $script:BaseDir 'workplace'
 $script:StackDir = Join-Path $script:BaseDir 'ai-oneclick'
 $script:LogDir = Join-Path $script:BaseDir 'logs'
@@ -14,7 +15,7 @@ $script:Net = 'ai-net'
 $script:LogSink = $null
 $script:CoreRoot = if ($PSScriptRoot) { $PSScriptRoot } else { (Get-Location).Path }
 $script:TargetModels = @('deepseek-r1:7b', 'qwen3.5:7b')
-$script:TargetImages = @('searxng/searxng:latest', 'ghcr.io/open-webui/open-webui:main', 'ghcr.io/open-webui/open-terminal:latest')
+$script:TargetImages = @('ollama/ollama:latest', 'searxng/searxng:latest', 'ghcr.io/open-webui/open-webui:main', 'ghcr.io/open-webui/open-terminal:latest')
 
 function Set-LogSink { param($Sink) $script:LogSink = $Sink }
 function Log {
@@ -65,7 +66,7 @@ function Get-OllamaModels {
   return $names
 }
 function Ensure-AiDirs {
-  foreach ($d in @($script:BaseDir, $script:WorkDir, $script:StackDir, $script:LogDir)) {
+  foreach ($d in @($script:BaseDir, $script:WorkDir, $script:StackDir, $script:LogDir, $script:OllamaDir)) {
     if (-not (Test-Path $d)) { New-Item -ItemType Directory -Force -Path $d | Out-Null }
   }
 }
@@ -88,7 +89,7 @@ function Get-AiContainers {
   $found = @()
   foreach ($line in ($raw -split $script:NL)) {
     $n = $line.Trim()
-    if ($n -in @('searxng','open-webui','open-terminal')) { $found += $n }
+    if ($n -in @('ollama','searxng','open-webui','open-terminal')) { $found += $n }
   }
   return $found
 }
@@ -101,9 +102,7 @@ function Get-EnvReport {
   $rows = @()
   $engineUp = DockerEngineUp
   $rows += (New-Row 'AI 根目录' $script:BaseDir $(if (Test-Path $script:BaseDir) { 'ok' } else { 'warn' }))
-  $effModels = [Environment]::GetEnvironmentVariable('OLLAMA_MODELS', 'User')
-  if (-not $effModels) { $effModels = $script:ModelsDir }
-  $rows += (New-Row '模型目录' $effModels $(if (Test-Path $effModels) { 'ok' } else { 'warn' }))
+  $rows += (New-Row '模型目录' $script:OllamaDir $(if (Test-Path $script:OllamaDir) { 'ok' } else { 'warn' }))
   $rows += (New-Row '工作目录' $script:WorkDir $(if (Test-Path $script:WorkDir) { 'ok' } else { 'warn' }))
   if ($engineUp) { $rows += (New-Row 'Docker 引擎' '运行中' 'ok') }
   elseif (Has 'docker') { $rows += (New-Row 'Docker 引擎' '已安装未运行' 'warn') }
@@ -114,10 +113,19 @@ function Get-EnvReport {
   if ($netOk) { $rows += (New-Row ('网络 ' + $script:Net) '已存在' 'ok') }
   else { $rows += (New-Row ('网络 ' + $script:Net) '将自动创建' 'warn') }
 
-  $ollamaExe = Get-OllamaExe
-  if ($ollamaExe) { $rows += (New-Row 'Ollama' '已安装' 'ok') } else { $rows += (New-Row 'Ollama' '未安装' 'miss') }
+  $liveContainers = Get-AiContainers
+  $ollamaUp = ($liveContainers -contains 'ollama')
+  if ($ollamaUp) { $rows += (New-Row 'Ollama 容器' '运行中' 'ok') }
+  else { $rows += (New-Row 'Ollama 容器' '未运行' 'warn') }
+  if (Get-Process ollama -ErrorAction SilentlyContinue) { $rows += (New-Row '宿主机 Ollama' '仍在跑（会占用 11434）' 'warn') }
   $models = @()
-  if ($ollamaExe) { $models = Get-OllamaModels $ollamaExe }
+  if ($ollamaUp) {
+    $old = $ErrorActionPreference
+    $ErrorActionPreference = 'SilentlyContinue'
+    $rawList = (& docker exec ollama ollama list 2>$null | Out-String)
+    $ErrorActionPreference = $old
+    foreach ($line in ($rawList -split $script:NL)) { if ($line -match '^(\S+)\s{2,}') { $models += $Matches[1] } }
+  }
   foreach ($m in $script:TargetModels) {
     if ($models -contains $m) { $rows += (New-Row ('模型 ' + $m) '已存在' 'ok') }
     else { $rows += (New-Row ('模型 ' + $m) '缺失' 'warn') }
@@ -356,45 +364,26 @@ function Invoke-Deploy {
     Log ('[2/6] 已创建网络 ' + $script:Net) 'ok'
   } else { Log ('[2/6] 网络 ' + $script:Net + ' 已存在，跳过') 'ok' }
 
-  # 3 Ollama
-  $ollamaExe = Get-OllamaExe
-  if (-not $ollamaExe) { Install-Ollama; $ollamaExe = Get-OllamaExe }
-  if (-not $ollamaExe) { Log '[3/6] 未找到 ollama.exe，跳过 Ollama 部分' 'err' }
-  else {
-    Log '[3/6] Ollama 已安装' 'ok'
-    $modelsEnv = [Environment]::GetEnvironmentVariable('OLLAMA_MODELS', 'User')
-    if (-not $modelsEnv) {
-      if (-not (Test-Path $script:ModelsDir)) { New-Item -ItemType Directory -Force -Path $script:ModelsDir | Out-Null }
-      [Environment]::SetEnvironmentVariable('OLLAMA_MODELS', $script:ModelsDir, 'User')
-      Log ('  已设置模型目录 OLLAMA_MODELS=' + $script:ModelsDir + '（以后模型都下到 D 盘）') 'ok'
-      Get-Process ollama -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-      Start-Sleep -Seconds 1
-    } elseif ($modelsEnv -like 'C:*') {
-      Log ('  注意：模型目录还在 C 盘（' + $modelsEnv + '），本次没动它；想搬走请手动迁移后改 OLLAMA_MODELS') 'warn'
-    } else { Log ('  模型目录已配置: ' + $modelsEnv) 'muted' }
-
-    $hostEnv = [Environment]::GetEnvironmentVariable('OLLAMA_HOST', 'User')
-    if ($hostEnv -ne '0.0.0.0:11434') {
-      [Environment]::SetEnvironmentVariable('OLLAMA_HOST', '0.0.0.0:11434', 'User')
-      Log '  已设置 OLLAMA_HOST=0.0.0.0:11434' 'ok'
-      Get-Process ollama -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-      Start-Sleep -Seconds 1
-    } else { Log '  OLLAMA_HOST 已配置，跳过' 'muted' }
-    Set-OllamaAutoStart -Exe $ollamaExe
-    if (-not (Get-Process ollama -ErrorAction SilentlyContinue)) {
-      Start-Process -FilePath $ollamaExe -ArgumentList 'serve' -WindowStyle Hidden
-      Start-Sleep -Seconds 3
-    }
-
-    $models = Get-OllamaModels $ollamaExe
-    $missingModels = @()
-    foreach ($m in $script:TargetModels) { if (-not ($models -contains $m)) { $missingModels += $m } }
-    if ($missingModels.Count -eq 0) { Log '  模型齐全，跳过下载' 'ok' }
-    elseif (-not $AllowModelPull) { Log ('  缺少模型: ' + ($missingModels -join ', ') + '（未勾选下载，已跳过）') 'warn' }
-    else {
-      foreach ($m in $missingModels) { Log ('  正在下载模型 ' + $m + ' ...') 'warn'; & $ollamaExe pull $m | Out-Host }
+  # 3 Ollama（容器化）
+  Log '[3/6] Ollama 容器模式' 'head'
+  $hostOllama = Get-Process ollama -ErrorAction SilentlyContinue
+  if ($hostOllama) {
+    $hostOllama | Stop-Process -Force -ErrorAction SilentlyContinue
+    Log '  已停止宿主机上的 Ollama（把 11434 让给容器）' 'ok'
+  } else { Log '  宿主机没有 Ollama 进程，跳过' 'muted' }
+  foreach ($taskName in @('Ollama Hidden','Ollama Serve')) {
+    $tk = Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
+    if ($tk -and $tk.State -ne 'Disabled') {
+      try { Disable-ScheduledTask -TaskName $taskName -ErrorAction Stop | Out-Null; Log ('  已禁用宿主机自启任务：' + $taskName) 'ok' }
+      catch { Log ('  自启任务 ' + $taskName + ' 禁用失败（权限不足）') 'warn' }
     }
   }
+  if ([Environment]::GetEnvironmentVariable('OLLAMA_MODELS','User')) {
+    [Environment]::SetEnvironmentVariable('OLLAMA_MODELS',$null,'User')
+    Log '  已清除宿主机 OLLAMA_MODELS（容器改用挂载目录）' 'muted'
+  }
+  if (-not (Test-Path $script:OllamaDir)) { New-Item -ItemType Directory -Force -Path $script:OllamaDir | Out-Null }
+  Log ('  模型目录：' + $script:OllamaDir + ' → 容器内 /root/.ollama') 'ok'
 
   # 4 容器
   $existingContainers = Get-AiContainers
@@ -414,7 +403,8 @@ function Invoke-Deploy {
     $webKey = [guid]::NewGuid().ToString('N')
     $tpl = Join-Path $script:CoreRoot 'stack'
     $compose = Get-Content (Join-Path $tpl 'docker-compose.yml') -Raw -Encoding UTF8
-    $compose = $compose.Replace('__SECRET__', $secret).Replace('__TERM_KEY__', $termKey).Replace('__WEB_KEY__', $webKey).Replace('__NET__', $script:Net)
+    $ollamaMount = $script:OllamaDir.Replace('\','/')
+    $compose = $compose.Replace('__SECRET__', $secret).Replace('__TERM_KEY__', $termKey).Replace('__WEB_KEY__', $webKey).Replace('__NET__', $script:Net).Replace('__OLLAMA_DIR__', $ollamaMount)
     Set-Content -LiteralPath $composePath -Value $compose -Encoding UTF8
     $sx = Get-Content (Join-Path $tpl 'searxng\settings.yml') -Raw -Encoding UTF8
     $sx = $sx.Replace('__SECRET__', $secret)
@@ -439,7 +429,27 @@ function Invoke-Deploy {
     try {
       & docker compose up -d --pull never | Out-Host
       if ($LASTEXITCODE -ne 0) { Log '  容器启动失败（可能仍缺镜像），已禁止自动拉取' 'err' }
-      else { Log '  三个容器已启动：Open WebUI / SearXNG / OpenTerminal' 'ok' }
+      else {
+        Log '  四个容器已启动：Ollama / Open WebUI / SearXNG / OpenTerminal' 'ok'
+        $ready = $false
+        for ($k = 0; $k -lt 60; $k++) {
+          try { $null = Invoke-RestMethod -Uri 'http://127.0.0.1:11434/api/tags' -TimeoutSec 3; $ready = $true; break } catch { Start-Sleep -Seconds 2 }
+        }
+        if (-not $ready) { Log '  Ollama 容器还没就绪，稍后重试拉模型' 'warn' }
+        else {
+          Log '  Ollama 已就绪（127.0.0.1:11434 → 容器）' 'ok'
+          $models = @()
+          $rawList = (& docker exec ollama ollama list 2>$null | Out-String)
+          foreach ($line in ($rawList -split $script:NL)) { if ($line -match '^(\S+)\s{2,}') { $models += $Matches[1] } }
+          $missingModels = @()
+          foreach ($m in $script:TargetModels) { if (-not ($models -contains $m)) { $missingModels += $m } }
+          if ($missingModels.Count -eq 0) { Log '  模型齐全，跳过下载' 'ok' }
+          elseif (-not $AllowModelPull) { Log ('  缺少模型: ' + ($missingModels -join ', ') + '（未勾选下载，已跳过）') 'warn' }
+          else {
+            foreach ($m in $missingModels) { Log ('  正在下载模型 ' + $m + '（容器内）...') 'warn'; & docker exec ollama ollama pull $m | Out-Host }
+          }
+        }
+      }
     } finally { Pop-Location }
   } else {
     Log '  已跳过启动：先勾选「拉取缺失镜像」再部署，或手动 docker compose up -d' 'warn'
